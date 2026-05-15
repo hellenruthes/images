@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>HIPAA PHI Scanner — Social Work</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#08080e;display:flex;flex-direction:column;align-items:center;padding:14px 0;font-family:'Courier New',monospace}
+.bar{width:820px;display:flex;justify-content:space-between;align-items:center;padding:0 4px 10px}
+.titlebox{display:flex;flex-direction:column;gap:2px}
+.title{font-size:11px;letter-spacing:4px;color:#24243a;text-transform:uppercase}
+.sub{font-size:9px;letter-spacing:3px;color:#141426;text-transform:uppercase}
+.btns{display:flex;gap:5px}
+button{background:#0e0e1c;color:#424258;border:1px solid #1a1a2e;padding:4px 14px;cursor:pointer;font:10px 'Courier New';letter-spacing:1px;transition:.15s}
+button:hover{color:#ddd;border-color:#555}
+canvas{display:block}
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="titlebox">
+    <span class="title">PHI Column Scanner &mdash; Social Work</span>
+    <span class="sub">HIPAA 45 CFR &sect;164.514(b) &middot; Safe Harbor &middot; 18 Identifiers</span>
+  </div>
+  <div class="btns">
+    <button onclick="restart()">&#9654; SCAN AGAIN</button>
+  </div>
+</div>
+<canvas id="c" width="820" height="418"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=820,H=418;
+let frame=0,timer=0;
+let phase='WAITING';
+let scanCol=0;
+let colMask=new Array(7).fill(0);
+let colCls=new Array(7).fill(false);
+let beamX=-999;
+let sumAlpha=0;
+
+const WAIT_F=70,COL_F=92,DONE_F=250,RESET_F=42;
+const TX=18,TY=62;
+const HH=40,RH=28,NR=6;
+
+// cls: 0=PHI  1=REVIEW  2=SAFE
+const COLS=[
+  {k:'CASE_ID',        w:86,  cls:1, masked:'CASE-####',    hipaa:'Quasi-ID'},
+  {k:'CLIENT_NAME',    w:126, cls:0, masked:'[REDACTED]',   hipaa:'#1 · Names'},
+  {k:'DATE_OF_BIRTH',  w:100, cls:0, masked:'##/##/####',   hipaa:'#3 · Dates'},
+  {k:'ZIP_CODE',       w:78,  cls:0, masked:'#####',        hipaa:'#2 · Geographic'},
+  {k:'RACE_ETHNICITY', w:118, cls:1, masked:'########',     hipaa:'Quasi-ID · Sensitive'},
+  {k:'PHONE',          w:106, cls:0, masked:'(###) ###-####',hipaa:'#4 · Phone'},
+  {k:'SERVICE_TYPE',   w:112, cls:2, masked:'',             hipaa:'Not PHI'},
+];
+// total: 86+126+100+78+118+106+112 = 726
+
+const ROWS=[
+  ['CASE-0142','Maria Santos',     '08/22/1988','10458','Hispanic/Latino',  '(718) 555-0192','Housing Aid'],
+  ['CASE-0143','James T. Williams','03/15/1975','10031','Black/Afr. Amer.', '(212) 555-0847','Food Support'],
+  ['CASE-0144','Aisha Patel',      '11/30/1991','10001','Asian',            '(646) 555-0331','Legal Aid'],
+  ['CASE-0145','Robert O\'Brien',  '06/07/1963','10452','White',            '(718) 555-0624','Counseling'],
+  ['CASE-0146','Yolanda Cruz',     '09/18/1999','10029','Hispanic/Latino',  '(212) 555-0758','Youth Svc'],
+  ['CASE-0147','Andre Thompson',   '02/14/1980','10037','Black/Afr. Amer.', '(718) 555-0903','Job Training'],
+];
+
+const CC=['#dc2626','#ca8a04','#16a34a'];
+const CL=['PHI','REVIEW','SAFE'];
+
+const CX=[];
+{let x=TX;COLS.forEach(c=>{CX.push(x);x+=c.w;});}
+const TW=CX[COLS.length-1]+COLS[COLS.length-1].w-TX;
+const TH=HH+NR*RH;
+
+function cellText(ci,ri,mp){
+  const s=ROWS[ri][ci].slice(0,13);
+  if(COLS[ci].cls!==0||mp<=0) return s;
+  if(mp>=1) return (COLS[ci].masked||s).slice(0,13);
+  const n=0|s.length*mp;
+  return '\u2588'.repeat(n)+s.slice(n);
+}
+
+function update(){
+  timer++;
+  if(phase==='WAITING'){
+    if(timer>=WAIT_F){phase='SCANNING';scanCol=0;timer=0;beamX=CX[0];}
+  } else if(phase==='SCANNING'){
+    const p=Math.min(1,timer/COL_F);
+    beamX+=(CX[scanCol]+COLS[scanCol].w-beamX)*0.075;
+    if(COLS[scanCol].cls===0&&p>0.36) colMask[scanCol]=Math.min(1,(p-0.36)/0.5);
+    if(p>0.58) colCls[scanCol]=true;
+    if(timer>=COL_F){
+      colMask[scanCol]=COLS[scanCol].cls===0?1:0;
+      colCls[scanCol]=true;
+      scanCol++;timer=0;
+      if(scanCol>=COLS.length){phase='DONE';timer=0;sumAlpha=0;}
+      else beamX=CX[scanCol];
+    }
+  } else if(phase==='DONE'){
+    sumAlpha=Math.min(1,timer/28);
+    if(timer>=DONE_F){phase='RESETTING';timer=0;}
+  } else if(phase==='RESETTING'){
+    sumAlpha=Math.max(0,1-timer/RESET_F);
+    if(timer>=RESET_F){
+      colMask.fill(0);colCls.fill(false);
+      beamX=-999;sumAlpha=0;scanCol=0;phase='WAITING';timer=0;
+    }
+  }
+}
+
+function drawBG(){
+  ctx.fillStyle='#08080e';ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='rgba(255,255,255,0.011)';ctx.lineWidth=1;
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+}
+
+function drawStatus(){
+  ctx.fillStyle='#0c0c20';ctx.fillRect(0,0,W,56);
+  ctx.fillStyle='#171734';ctx.fillRect(0,54,W,2);
+  ctx.fillStyle='#262655';ctx.font='bold 9px monospace';ctx.fillText('SOURCE',20,18);
+  ctx.fillStyle='#32325e';ctx.font='9px monospace';ctx.fillText('case_records.csv',78,18);
+  ctx.fillStyle='#1e1e44';ctx.fillText('6 rows  ·  7 columns',78,32);
+  const stMap={
+    WAITING:  ['READY','#252555'],
+    SCANNING: ['SCANNING  COLUMN '+(scanCol+1)+' / 7','#5050c0'],
+    DONE:     ['SCAN COMPLETE','#16a34a'],
+    RESETTING:['RESETTING...','#1e1e44'],
+  };
+  const [txt,clr]=stMap[phase]||['','#333'];
+  ctx.fillStyle=clr;ctx.font='bold 9px monospace';
+  ctx.textAlign='right';ctx.fillText(txt,W-20,18);ctx.textAlign='left';
+  const PW=20,PH=9,PG=4;
+  const pTot=COLS.length*(PW+PG)-PG;
+  const pX=W-20-pTot;
+  COLS.forEach((col,i)=>{
+    const px=pX+i*(PW+PG);
+    ctx.fillStyle=colCls[i]?CC[col.cls]+'44':'#131330';
+    ctx.fillRect(px,28,PW,PH);
+    if(colCls[i]){
+      ctx.fillStyle=CC[col.cls];ctx.font='bold 7px monospace';
+      ctx.textAlign='center';ctx.fillText(CL[col.cls][0],px+PW/2,36);ctx.textAlign='left';
+    }
+    if(phase==='SCANNING'&&i===scanCol){
+      const a=0.5+0.5*Math.sin(frame*0.2);
+      ctx.strokeStyle=`rgba(160,160,255,${a})`;ctx.lineWidth=1;
+      ctx.strokeRect(px,28,PW,PH);
+    }
+  });
+}
+
+function drawTable(){
+  ctx.fillStyle='#090918';ctx.fillRect(TX,TY,TW,TH);
+  COLS.forEach((col,ci)=>{
+    const cx=CX[ci],cw=col.w;
+    const scanning=phase==='SCANNING'&&ci===scanCol;
+    const done=colCls[ci];
+    if(done){ctx.fillStyle=CC[col.cls]+'0e';ctx.fillRect(cx,TY,cw,TH);}
+    if(scanning){
+      ctx.fillStyle=`rgba(70,70,200,${0.08+0.04*Math.sin(frame*0.18)})`;
+      ctx.fillRect(cx,TY,cw,TH);
+    }
+    ctx.fillStyle=done?CC[col.cls]+'28':'#0e0e26';
+    ctx.fillRect(cx,TY,cw,HH);
+    ctx.fillStyle=done?CC[col.cls]:'#2e2e60';
+    ctx.font='bold 8px monospace';
+    ctx.fillText(col.k.slice(0,14),cx+5,TY+13);
+    if(done){
+      ctx.fillStyle=CC[col.cls]+'99';ctx.font='8px monospace';
+      ctx.fillText(CL[col.cls]+' · '+col.hipaa,cx+5,TY+28);
+    } else {
+      ctx.fillStyle='#222248';ctx.font='8px monospace';
+      ctx.fillText(col.hipaa,cx+5,TY+28);
+    }
+    ROWS.forEach((row,ri)=>{
+      const ry=TY+HH+ri*RH;
+      if(ri%2===0){ctx.fillStyle='#0b0b1e';ctx.fillRect(cx,ry,cw,RH);}
+      const mp=colMask[ci];
+      const txt=cellText(ci,ri,mp);
+      const redacted=COLS[ci].cls===0&&mp>0;
+      ctx.fillStyle=redacted?(mp>=1?'#ff444455':'#ff888888'):(scanning?'#4c4caa':'#242450');
+      ctx.font='9px monospace';
+      ctx.fillText(txt,cx+5,ry+RH/2+4);
+    });
+    ctx.strokeStyle='#111130';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(cx+cw,TY);ctx.lineTo(cx+cw,TY+TH);ctx.stroke();
+  });
+  for(let ri=0;ri<=NR;ri++){
+    const ry=TY+HH+ri*RH;
+    ctx.strokeStyle=ri===0?'#1c1c46':'#0f0f28';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(TX,ry);ctx.lineTo(TX+TW,ry);ctx.stroke();
+  }
+  ctx.strokeStyle='#202055';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(TX,TY+HH);ctx.lineTo(TX+TW,TY+HH);ctx.stroke();
+  ctx.strokeStyle='#1a1a40';ctx.lineWidth=1;ctx.strokeRect(TX,TY,TW,TH);
+}
+
+function drawBeam(){
+  if(beamX<TX-5) return;
+  const bx=0|beamX,y1=TY,y2=TY+TH;
+  for(let gw=20;gw>=4;gw-=8){
+    ctx.strokeStyle=`rgba(255,55,55,${0.012*(20-gw)/16})`;
+    ctx.lineWidth=gw;
+    ctx.beginPath();ctx.moveTo(bx,y1);ctx.lineTo(bx,y2);ctx.stroke();
+  }
+  const ba=phase==='SCANNING'?(0.55+0.3*Math.sin(frame*0.18)):0.2;
+  ctx.strokeStyle=`rgba(255,65,65,${ba})`;
+  ctx.lineWidth=1.5;ctx.setLineDash([4,3]);
+  ctx.beginPath();ctx.moveTo(bx,y1);ctx.lineTo(bx,y2);ctx.stroke();
+  ctx.setLineDash([]);
+  if(phase==='SCANNING'){
+    ctx.fillStyle=`rgba(255,65,65,${ba})`;
+    ctx.beginPath();ctx.moveTo(bx-5,y1-9);ctx.lineTo(bx+5,y1-9);ctx.lineTo(bx,y1);ctx.fill();
+    const col=COLS[scanCol];
+    const lx=Math.max(TX,Math.min(bx-32,TX+TW-150));
+    ctx.fillStyle='rgba(255,65,65,0.6)';ctx.font='8px monospace';
+    ctx.fillText(col.k+' \u2192 '+CL[col.cls],lx,y2+14);
+  }
+}
+
+function drawSummary(){
+  if(sumAlpha<=0) return;
+  ctx.save();ctx.globalAlpha=sumAlpha;
+  const sy=TY+TH+26,sh=88;
+  ctx.fillStyle='#0e0e24';ctx.fillRect(TX,sy,TW,sh);
+  ctx.strokeStyle='#1a1a3e';ctx.lineWidth=1;ctx.strokeRect(TX,sy,TW,sh);
+  const groups=[
+    {cls:0, action:'DE-IDENTIFY', cols:COLS.filter(c=>c.cls===0)},
+    {cls:1, action:'INSPECT USE', cols:COLS.filter(c=>c.cls===1)},
+    {cls:2, action:'CLEARED',     cols:COLS.filter(c=>c.cls===2)},
+  ];
+  groups.forEach((g,i)=>{
+    const ry=sy+6+i*27;
+    ctx.fillStyle=CC[g.cls]+'18';ctx.fillRect(TX+4,ry,TW-8,22);
+    ctx.strokeStyle=CC[g.cls]+'28';ctx.lineWidth=1;ctx.strokeRect(TX+4,ry,TW-8,22);
+    ctx.fillStyle=CC[g.cls]+'40';ctx.fillRect(TX+8,ry+4,54,14);
+    ctx.fillStyle=CC[g.cls];ctx.font='bold 8px monospace';
+    ctx.textAlign='center';ctx.fillText(CL[g.cls],TX+35,ry+14);ctx.textAlign='left';
+    ctx.fillStyle=CC[g.cls]+'88';ctx.font='8px monospace';
+    ctx.fillText('\u2192 '+g.action+':',TX+70,ry+14);
+    ctx.fillStyle=CC[g.cls];ctx.font='bold 8px monospace';
+    ctx.fillText(g.cols.map(c=>c.k).join('   '),TX+148,ry+14);
+  });
+  ctx.restore();
+}
+
+function drawHUD(){
+  if(phase==='DONE'||phase==='RESETTING'){
+    const phi=COLS.filter(c=>c.cls===0).length;
+    ctx.fillStyle='#1c1c3a';ctx.font='8px monospace';
+    ctx.fillText(
+      'RESULT: '+phi+'/'+COLS.length+' columns contain PHI \u2014 must be de-identified before sharing or analysis',
+      TX,H-8);
+  }
+}
+
+function loop(){
+  frame++;update();
+  drawBG();drawTable();drawBeam();drawStatus();drawSummary();drawHUD();
+  requestAnimationFrame(loop);
+}
+
+function restart(){
+  colMask.fill(0);colCls.fill(false);
+  beamX=-999;sumAlpha=0;scanCol=0;timer=0;frame=0;phase='WAITING';
+}
+
+loop();
+</script>
+</body>
+</html>
